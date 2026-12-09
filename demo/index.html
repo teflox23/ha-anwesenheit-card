@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="de" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anwesenheit</title>
+  <script>
+    if (new URLSearchParams(location.search).get("theme") === "dark") {
+      document.documentElement.dataset.theme = "dark";
+    }
+  </script>
+  <style>
+    html {
+      color-scheme: light;
+      --primary-text-color: #212121;
+      --secondary-text-color: #727272;
+      --primary-color: #03a9f4;
+      --accent-color: #ff9800;
+      --error-color: #db4437;
+      --divider-color: rgba(0, 0, 0, 0.12);
+      --primary-background-color: #f5f5f5;
+      --card-background-color: #ffffff;
+      --ha-card-background: #ffffff;
+      --ha-card-border-radius: 12px;
+      --ha-card-border-width: 1px;
+      --ha-card-border-color: rgba(0, 0, 0, 0.12);
+      --ha-card-box-shadow: none;
+      --ha-font-family: Inter, "Noto Sans", system-ui, sans-serif;
+      --primary-font-family: Inter, "Noto Sans", system-ui, sans-serif;
+    }
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --primary-text-color: #e1e1e1;
+      --secondary-text-color: #9b9b9b;
+      --divider-color: rgba(225, 225, 225, 0.12);
+      --primary-background-color: #111111;
+      --card-background-color: #1c1c1c;
+      --ha-card-background: #1c1c1c;
+      --ha-card-border-color: rgba(225, 225, 225, 0.12);
+    }
+    body {
+      margin: 0;
+      background: var(--primary-background-color);
+      color: var(--primary-text-color);
+      font-family: var(--ha-font-family);
+    }
+    .wrap {
+      box-sizing: border-box;
+      width: min(840px, 100%);
+      margin: 0 auto;
+      padding: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <anwesenheit-card></anwesenheit-card>
+  </div>
+  <script type="module" src="./boot.js"></script>
+</body>
+</html>
