@@ -19,14 +19,17 @@ async function settle(page) {
   return text;
 }
 
-test("card renders day, timeline and range against a mocked hass", { timeout: 90000 }, async () => {
+test("card renders day, timeline and range against a mocked hass", { timeout: 120000 }, async () => {
   await mkdir(OUT, { recursive: true });
   await withBrowser(async (page) => {
     const shots = [];
-    const capture = async (name, theme, width, prepare) => {
+    const capture = async (name, theme, width, steps = []) => {
       await page.open(theme, width);
-      if (prepare) await page.evaluate(prepare);
-      const text = await settle(page);
+      let text = await settle(page);
+      for (const step of steps) {
+        await page.evaluate(step);
+        text = await settle(page);
+      }
       const metrics = await page.evaluate(`(() => {
         const card = ${CARD};
         const style = getComputedStyle(card);
@@ -36,6 +39,8 @@ test("card renders day, timeline and range against a mocked hass", { timeout: 90
           tracks: card.querySelectorAll(".track").length,
           segs: card.querySelectorAll(".seg").length,
           nextDisabled: card.querySelector('[data-action="next"]').disabled,
+          fillsStart: [...card.querySelectorAll(".seg")].some((el) => parseFloat(el.style.left) < 0.1),
+          fillsEnd: [...card.querySelectorAll(".seg")].some((el) => parseFloat(el.style.left) + parseFloat(el.style.width) > 99.9),
           queries: window.__anwesenheit.queries.map((q) => ({
             type: q.type,
             start: q.start_time,
@@ -57,6 +62,9 @@ test("card renders day, timeline and range against a mocked hass", { timeout: 90
       const button = [...root.querySelectorAll(".person")].find((el) => el.textContent.includes("Leo"));
       button.click();
     })()`;
+    const goPrev = `(() => {
+      document.querySelector("anwesenheit-card").shadowRoot.querySelector('[data-action="prev"]').click();
+    })()`;
     const showRange = `(() => {
       const root = document.querySelector("anwesenheit-card").shadowRoot;
       root.querySelector('[data-action="range"]').click();
@@ -66,22 +74,26 @@ test("card renders day, timeline and range against a mocked hass", { timeout: 90
     })()`;
 
     await capture("day_mobile_light", "light", 390);
-    await capture("timeline_mobile_light", "light", 390, expandLeo);
-    await capture("range_mobile_light", "light", 390, showRange);
+    await capture("timeline_mobile_light", "light", 390, [expandLeo]);
+    await capture("timeline_prev_mobile_light", "light", 390, [goPrev, expandLeo]);
+    await capture("range_mobile_light", "light", 390, [showRange]);
     await capture("day_desktop_light", "light", 1280);
-    await capture("timeline_desktop_light", "light", 1280, expandLeo);
-    await capture("range_desktop_light", "light", 1280, showRange);
+    await capture("timeline_desktop_light", "light", 1280, [expandLeo]);
+    await capture("range_desktop_light", "light", 1280, [showRange]);
     await capture("day_mobile_dark", "dark", 390);
-    await capture("timeline_mobile_dark", "dark", 390, expandLeo);
-    await capture("range_mobile_dark", "dark", 390, showRange);
-    await capture("timeline_desktop_dark", "dark", 1280, expandLeo);
+    await capture("timeline_mobile_dark", "dark", 390, [expandLeo]);
+    await capture("timeline_prev_mobile_dark", "dark", 390, [goPrev, expandLeo]);
+    await capture("range_mobile_dark", "dark", 390, [showRange]);
+    await capture("timeline_desktop_dark", "dark", 1280, [expandLeo]);
 
     const day = shots.find((shot) => shot.name === "day_mobile_light");
     assert.match(day.text, /Mira/);
     assert.match(day.text, /Leo/);
     assert.doesNotMatch(day.text, /Noa/);
     assert.match(day.text, /17:50–jetzt/);
-    assert.match(day.text, /→–01:05/);
+    assert.match(day.text, /bis 01:05/);
+    assert.doesNotMatch(day.text, /→/);
+    assert.doesNotMatch(day.text, /seit Vortag/);
     assert.match(day.text, /07:48–12:20/);
     assert.doesNotMatch(day.text, /09:02/);
     assert.equal(day.metrics.scroll <= 1, true);
@@ -97,12 +109,30 @@ test("card renders day, timeline and range against a mocked hass", { timeout: 90
     assert.equal(Date.parse(query.end) - Date.parse(query.start), 24 * 60 * 60 * 1000);
 
     const timeline = shots.find((shot) => shot.name === "timeline_mobile_light");
-    assert.match(timeline.text, /seit Vortag/);
-    assert.match(timeline.text, /Ankunft/);
-    assert.match(timeline.text, /Abgang/);
-    assert.match(timeline.text, /01:05/);
+    assert.match(timeline.text, /Kommen/);
+    assert.match(timeline.text, /Gehen/);
+    assert.match(timeline.text, /01:05Gehen/);
+    assert.doesNotMatch(timeline.text, /seit Vortag/);
+    assert.doesNotMatch(timeline.text, /Ankunft/);
+    assert.doesNotMatch(timeline.text, /Abgang/);
+    assert.doesNotMatch(timeline.text, /24:00/);
+    assert.doesNotMatch(timeline.text, /00:00/);
+    assert.equal(timeline.metrics.fillsStart, true);
     assert.equal(timeline.metrics.segs >= 3, true);
     assert.match(day.text, /Mittwoch/);
+
+    const prev = shots.find((shot) => shot.name === "timeline_prev_mobile_light");
+    assert.match(prev.text, /Dienstag/);
+    assert.match(prev.text, /ab 22:40/);
+    assert.match(prev.text, /22:40Kommen/);
+    assert.match(prev.text, /Gehen/);
+    assert.doesNotMatch(prev.text, /Mira/);
+    assert.doesNotMatch(prev.text, /24:00/);
+    assert.doesNotMatch(prev.text, /seit Vortag/);
+    assert.doesNotMatch(prev.text, /bis Folgetag/);
+    assert.doesNotMatch(prev.text, /Ankunft/);
+    assert.doesNotMatch(prev.text, /Abgang/);
+    assert.equal(prev.metrics.fillsEnd, true);
 
     const range = shots.find((shot) => shot.name === "range_mobile_light");
     assert.match(range.text, /Noa/);
@@ -114,6 +144,14 @@ test("card renders day, timeline and range against a mocked hass", { timeout: 90
     assert.equal(range.metrics.tracks, 9);
 
     const dark = shots.find((shot) => shot.name === "day_mobile_dark");
+    assert.match(dark.text, /bis 01:05/);
+    assert.doesNotMatch(dark.text, /seit Vortag/);
+    const darkTimeline = shots.find((shot) => shot.name === "timeline_mobile_dark");
+    assert.match(darkTimeline.text, /01:05Gehen/);
+    assert.doesNotMatch(darkTimeline.text, /24:00/);
+    const darkPrev = shots.find((shot) => shot.name === "timeline_prev_mobile_dark");
+    assert.match(darkPrev.text, /22:40Kommen/);
+    assert.equal(darkPrev.metrics.fillsEnd, true);
     assert.match(dark.metrics.bg, /28,\s*28,\s*28|1c1c1c/i);
     const light = day.metrics.bg;
     assert.match(light, /255,\s*255,\s*255/);

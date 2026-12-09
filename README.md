@@ -2,7 +2,7 @@
 
 Karte für Home Assistant: wer an welchem Tag zu Hause war, und von wann bis wann.
 
-Die Karte öffnet auf dem heutigen Tag. Pfeile und das Datum wechseln den Tag. **Zeitraum** fasst mehrere Tage zusammen, je Tag ein schmaler Balken. In der Liste stehen nur Personen und Geräte, die an diesem Tag zu Hause waren. Ein Tipp auf die Zeile öffnet den Verlauf: ein Balken von 0 bis 24 Uhr und die Zeiten von Ankunft und Abgang. Geht ein Aufenthalt über Mitternacht, markiert → den Anfang am Vortag und ← das Ende am Folgetag.
+Die Karte öffnet auf dem heutigen Tag. Pfeile und das Datum wechseln den Tag. **Zeitraum** fasst mehrere Tage zusammen, je Tag ein schmaler Balken. In der Liste stehen nur Personen und Geräte, die an diesem Tag zu Hause waren. Ein Tipp auf die Zeile öffnet den Verlauf: ein Balken von 0 bis 24 Uhr und die Zeiten von Kommen und Gehen. Geht ein Aufenthalt über Mitternacht, steht am ersten Tag nur das Kommen, etwa „ab 21:30“, und am nächsten nur das Gehen, etwa „bis 01:05“. Der Balken läuft dabei bis zum Rand. Dauert der Aufenthalt noch an, endet die Zeile auf „jetzt“.
 
 Anwesend heißt: der Zustand ist `home`. `not_home`, Zonennamen, `unknown` und `unavailable` zählen nicht. Kurze Lücken — typisch, wenn ein iPhone im Standby das WLAN verliert — werden geschlossen. Die Uhrzeiten folgen der Zeitzone von Home Assistant.
 
@@ -14,11 +14,7 @@ Abgefragt wird nur der sichtbare Tag, im Zeitraum höchstens 31 Tage, über `his
 
 ### Marketplace
 
-Der eingebaute Marketplace (ab Home Assistant 2026.11, Nachfolger von HACS) installiert nur **öffentliche** GitHub-Repositories. Die GitHub-Verbindung fordert keinen Zugriff auf private Repositories an und liest nur, was ohne Anmeldung sichtbar ist. ([Marketplace](https://www.home-assistant.io/integrations/marketplace/))
-
-Dieses Repository ist privat. Der Marketplace kann es deshalb nicht installieren, auch nicht über „Per Link hinzufügen“.
-
-Sobald das Repository öffentlich ist:
+Der eingebaute Marketplace (ab Home Assistant 2026.11, Nachfolger von HACS) installiert öffentliche GitHub-Repositories. Dieses Repository ist öffentlich. ([Marketplace](https://www.home-assistant.io/integrations/marketplace/))
 
 1. **Einstellungen → Marketplace** öffnen.
 2. Oben rechts **Per Link hinzufügen** wählen.
