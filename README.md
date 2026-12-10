@@ -6,7 +6,7 @@ Die Karte öffnet auf dem heutigen Tag. Pfeile und das Datum wechseln den Tag. *
 
 Anwesend heißt: der Zustand ist `home`. `not_home`, Zonennamen, `unknown` und `unavailable` zählen nicht. Kurze Lücken — typisch, wenn ein iPhone im Standby das WLAN verliert — werden geschlossen. Die Uhrzeiten folgen der Zeitzone von Home Assistant.
 
-Abgefragt wird nur der sichtbare Tag, im Zeitraum höchstens 31 Tage, über `history/history_during_period` mit `minimal_response` und `no_attributes`.
+Abgefragt werden die sichtbaren Tage und zwei Tage davor, damit ein schon laufender Aufenthalt nicht als Kommen um 00:00 erscheint. Der Zeitraum zeigt höchstens 31 Tage. Die Abfrage nutzt `history/history_during_period` mit `minimal_response` und `no_attributes`.
 
 <!-- ha-marketplace:exclude-start -->
 

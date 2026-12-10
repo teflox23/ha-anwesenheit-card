@@ -12,7 +12,10 @@
 
 export const DEFAULT_GAP_MINUTES = 15;
 export const MAX_RANGE_DAYS = 31;
+/** Days before the first shown day. The recorder stamps its start-time row on the query start; one day is not enough for a stay longer than 24 h. */
+const HISTORY_LEAD_DAYS = 2;
 const HOME = "home";
+const UNSURE = new Set(["unknown", "unavailable"]);
 
 const Root = globalThis.HTMLElement ?? class {};
 
@@ -126,6 +129,11 @@ export function dayBounds(date, timeZone) {
   };
 }
 
+/** Query start: before the first shown midnight, so a synthetic start row is not that midnight. */
+export function historyQueryStart(startDate, timeZone) {
+  return dayBounds(shiftDate(startDate, -HISTORY_LEAD_DAYS), timeZone).start;
+}
+
 /** Keep a range inside today and at most `maxDays` long. */
 export function clampRange(start, end, today, maxDays = MAX_RANGE_DAYS) {
   let rangeStart = compareDate(start, today) > 0 ? today : start;
@@ -235,11 +243,15 @@ export function historyToSegments(states, windowStart, windowEnd) {
   return segments;
 }
 
-/** From the first recorded state through the end of the window. Null when the recorder has nothing. */
+/**
+ * From the first informative state through the end of the window.
+ * `unknown` and `unavailable` at the start of the history, including the
+ * synthetic row at the query start, do not erase a seed stay.
+ */
 export function liveCoverage(states, windowStart, windowEnd) {
-  const points = collectPoints(states);
-  if (!points.length || points[0].t >= windowEnd) return null;
-  const start = points[0].t <= windowStart ? windowStart : points[0].t;
+  const known = collectPoints(states).find((point) => !UNSURE.has(point.state));
+  if (!known || known.t >= windowEnd) return null;
+  const start = known.t <= windowStart ? windowStart : known.t;
   if (start >= windowEnd) return null;
   return { start, end: windowEnd };
 }
@@ -316,10 +328,11 @@ export function mergeSeedAndLive(seedSegments, states, windowStart, windowEnd) {
 
 /**
  * Cut absolute stays onto one local day.
- * `crossesPrev` when the stay began before this midnight, `crossesNext` when it runs past the next.
+ * `crossesPrev` when the stay began before this midnight, or exactly at the history
+ * query start (the recorder's synthetic start-time row). `crossesNext` when it runs past the next midnight.
  * On the current day an open stay ends at `now` (“noch da”) instead of running into the future.
  */
-export function clipToDay(segments, dayStart, dayEnd, now) {
+export function clipToDay(segments, dayStart, dayEnd, now, historyStart) {
   const horizon = Math.min(dayEnd, now);
   const out = [];
   for (const seg of segments) {
@@ -337,7 +350,7 @@ export function clipToDay(segments, dayStart, dayEnd, now) {
     out.push({
       start,
       end,
-      crossesPrev: seg.start < dayStart,
+      crossesPrev: seg.start < dayStart || seg.start === historyStart,
       crossesNext,
       ongoing,
     });
@@ -423,10 +436,11 @@ export function normalizeConfig(config) {
  * Absent people are left out. In a multi-day range, days without presence stay
  * in the row so the bars line up.
  */
-export function buildPeriod({ entities, history, seed, timeZone, startDate, endDate, now, gapMinutes, names }) {
+export function buildPeriod({ entities, history, seed, timeZone, startDate, endDate, now, gapMinutes, names, historyStart }) {
   const days = eachDate(startDate, endDate).map((date) => ({ date, ...dayBounds(date, timeZone) }));
   const windowStart = days[0].start;
   const windowEnd = days[days.length - 1].end;
+  const queryStart = historyStart ?? windowStart;
   const people = [];
   for (const ent of entities) {
     const segments = mergeGaps(
@@ -434,7 +448,7 @@ export function buildPeriod({ entities, history, seed, timeZone, startDate, endD
       gapMinutes,
     );
     const dayViews = days.map((day) => {
-      const clipped = clipToDay(segments, day.start, day.end, now);
+      const clipped = clipToDay(segments, day.start, day.end, now, queryStart);
       const present = clipped.length > 0;
       return {
         ...day,
@@ -458,7 +472,7 @@ export function buildPeriod({ entities, history, seed, timeZone, startDate, endD
   return { timeZone, startDate, endDate, days, windowStart, windowEnd, people };
 }
 
-/** Payload for `hass.callWS`. Only the visible window and the configured entities. */
+/** Payload for `hass.callWS`. The card passes a start two local days before the first shown day. */
 export function historyQuery(entityIds, startMs, endMs) {
   return {
     type: "history/history_during_period",
@@ -973,7 +987,7 @@ class AnwesenheitCard extends Root {
     this._commitDates();
     const startDate = this._ranged ? this._rangeStart : this._date;
     const endDate = this._ranged ? this._rangeEnd : this._date;
-    const windowStart = dayBounds(startDate, this._tz).start;
+    const windowStart = historyQueryStart(startDate, this._tz);
     const windowEnd = dayBounds(endDate, this._tz).end;
     const ids = cfg.entities.map((ent) => ent.entity);
     const key = `${this._tz}|${windowStart}|${windowEnd}|${ids.join(",")}`;
@@ -1025,6 +1039,7 @@ class AnwesenheitCard extends Root {
       now: Date.now(),
       gapMinutes: this._config.gap,
       names: this._names(),
+      historyStart: historyQueryStart(startDate, this._tz),
     });
   }
 

@@ -106,7 +106,7 @@ test("card renders day, timeline and range against a mocked hass", { timeout: 12
     assert.equal(query.significant_changes_only, true);
     assert.equal(query.include_start_time_state, true);
     assert.deepEqual(query.ids, ["person.mira", "device_tracker.telefon_von_leo", "person.noa"]);
-    assert.equal(Date.parse(query.end) - Date.parse(query.start), 24 * 60 * 60 * 1000);
+    assert.equal(Date.parse(query.end) - Date.parse(query.start), 3 * 24 * 60 * 60 * 1000);
 
     const timeline = shots.find((shot) => shot.name === "timeline_mobile_light");
     assert.match(timeline.text, /Kommen/);
@@ -140,7 +140,7 @@ test("card renders day, timeline and range against a mocked hass", { timeout: 12
     assert.match(range.text, /7\.–9\./);
     const rangeQuery = range.metrics.queries.at(-1);
     const rangeHours = (Date.parse(rangeQuery.end) - Date.parse(rangeQuery.start)) / 3600000;
-    assert.equal(rangeHours, 24 * 3);
+    assert.equal(rangeHours, 24 * 5);
     assert.equal(range.metrics.tracks, 9);
 
     const dark = shots.find((shot) => shot.name === "day_mobile_dark");

@@ -7,6 +7,7 @@ import {
   dayBounds,
   formatClock,
   historyQuery,
+  historyQueryStart,
   historyToSegments,
   mergeGaps,
   mergeSeedAndLive,
@@ -241,6 +242,164 @@ test("a stay still open from yesterday reads bis jetzt", () => {
   );
   assert.equal(period.people[0].days[0].segments[0].end, now);
   assert.equal(period.people[0].days[0].segments[0].start, dayBounds(DEC9, TZ).start);
+});
+
+function rows(period) {
+  return period.people[0].days[0].events.map((event) => `${event.timeLabel} ${event.label}`);
+}
+
+test("a stay that is already home at the history start leaves at 06:30 without a Kommen", () => {
+  const now = at("2026-12-09T18:40:00+01:00");
+  const period = buildPeriod({
+    entities: [{ entity: "person.mira", name: "Mira" }],
+    history: {
+      "person.mira": [
+        home("2026-12-09T00:00:00+01:00"),
+        home("2026-12-09T06:30:00+01:00", "not_home"),
+      ],
+    },
+    seed: [],
+    timeZone: TZ,
+    startDate: DEC9,
+    endDate: DEC9,
+    now,
+    gapMinutes: 15,
+  });
+  assert.equal(period.people[0].summary, "bis 06:30");
+  assert.deepEqual(rows(period), ["06:30 Gehen"]);
+
+  const range = buildPeriod({
+    entities: [{ entity: "person.mira", name: "Mira" }],
+    history: {
+      "person.mira": [
+        home("2026-12-08T00:00:00+01:00"),
+        home("2026-12-08T06:30:00+01:00", "not_home"),
+      ],
+    },
+    seed: [],
+    timeZone: TZ,
+    startDate: { y: 2026, m: 12, d: 8 },
+    endDate: DEC9,
+    now,
+    gapMinutes: 15,
+  });
+  assert.equal(range.people[0].days[0].summary, "bis 06:30");
+  assert.deepEqual(
+    range.people[0].days[0].events.map((event) => `${event.timeLabel} ${event.label}`),
+    ["06:30 Gehen"],
+  );
+  assert.equal(range.people[0].days[1].present, false);
+});
+
+test("a stay that is already home at the history start and still open reads bis jetzt", () => {
+  const now = at("2026-12-09T18:40:00+01:00");
+  const period = buildPeriod({
+    entities: [{ entity: "person.mira", name: "Mira" }],
+    history: {
+      "person.mira": [home("2026-12-09T00:00:00+01:00")],
+    },
+    seed: [],
+    timeZone: TZ,
+    startDate: DEC9,
+    endDate: DEC9,
+    now,
+    gapMinutes: 15,
+  });
+  assert.equal(period.people[0].summary, "bis jetzt");
+  assert.equal(rows(period).some((row) => row.includes("Kommen") || row.startsWith("00:00")), false);
+  assert.equal(period.people[0].days[0].segments[0].start, dayBounds(DEC9, TZ).start);
+});
+
+test("a stay longer than a day is ganztägig on the middle day, without a Kommen", () => {
+  const now = at("2026-12-10T12:00:00+01:00");
+  const period = buildPeriod({
+    entities: [{ entity: "person.mira", name: "Mira" }],
+    history: {
+      "person.mira": [
+        home("2026-12-09T00:00:00+01:00"),
+        home("2026-12-10T09:00:00+01:00", "not_home"),
+      ],
+    },
+    seed: [],
+    timeZone: TZ,
+    startDate: DEC9,
+    endDate: DEC9,
+    now,
+    gapMinutes: 15,
+  });
+  assert.equal(period.people[0].summary, "ganztägig");
+  assert.deepEqual(period.people[0].days[0].events, []);
+  assert.equal(period.people[0].days[0].segments[0].start, dayBounds(DEC9, TZ).start);
+  assert.equal(period.people[0].days[0].segments[0].end, dayBounds(DEC9, TZ).end);
+});
+
+test("a real arrival after midnight is still Kommen", () => {
+  const now = at("2026-12-09T18:40:00+01:00");
+  const period = buildPeriod({
+    entities: [{ entity: "person.mira", name: "Mira" }],
+    history: {
+      "person.mira": [
+        home("2026-12-09T00:20:00+01:00"),
+        home("2026-12-09T08:00:00+01:00", "not_home"),
+      ],
+    },
+    seed: [],
+    timeZone: TZ,
+    startDate: DEC9,
+    endDate: DEC9,
+    now,
+    gapMinutes: 15,
+  });
+  assert.equal(period.people[0].summary, "00:20–08:00");
+  assert.deepEqual(rows(period), ["00:20 Kommen", "08:00 Gehen"]);
+
+  const queryStart = historyQueryStart(DEC9, TZ);
+  const midnight = buildPeriod({
+    entities: [{ entity: "person.mira", name: "Mira" }],
+    history: {
+      "person.mira": [
+        { s: "not_home", lu: queryStart / 1000 },
+        home("2026-12-09T00:00:00+01:00"),
+        home("2026-12-09T06:30:00+01:00", "not_home"),
+      ],
+    },
+    seed: [],
+    timeZone: TZ,
+    startDate: DEC9,
+    endDate: DEC9,
+    now,
+    gapMinutes: 15,
+    historyStart: queryStart,
+  });
+  assert.equal(midnight.people[0].summary, "00:00–06:30");
+  assert.deepEqual(
+    midnight.people[0].days[0].events.map((event) => `${event.timeLabel} ${event.label}`),
+    ["00:00 Kommen", "06:30 Gehen"],
+  );
+});
+
+test("unavailable at the history start does not cut a seed stay into a Kommen", () => {
+  const now = at("2026-12-09T18:40:00+01:00");
+  const period = buildPeriod({
+    entities: [{ entity: "person.mira", name: "Mira" }],
+    history: {
+      "person.mira": [
+        home("2026-12-09T00:00:00+01:00", "unavailable"),
+        home("2026-12-09T08:00:00+01:00"),
+        home("2026-12-09T10:00:00+01:00", "not_home"),
+      ],
+    },
+    seed: [
+      { entity: "person.mira", start: "2026-12-08T22:00:00+01:00", end: "2026-12-09T10:00:00+01:00" },
+    ],
+    timeZone: TZ,
+    startDate: DEC9,
+    endDate: DEC9,
+    now,
+    gapMinutes: 15,
+  });
+  assert.equal(period.people[0].summary, "bis 10:00");
+  assert.deepEqual(rows(period), ["10:00 Gehen"]);
 });
 
 test("a stay that covers a whole past day is ganztägig on that day only", () => {
