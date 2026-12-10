@@ -41,6 +41,11 @@ const hass = {
   },
   callWS(message) {
     queries.push(message);
+    if (message?.type === "anwesenheit_nachtrag/intervals") {
+      const error = new Error("Unknown command.");
+      error.code = "unknown_command";
+      return Promise.reject(error);
+    }
     if (message?.type !== "history/history_during_period") {
       return Promise.reject(new Error("unbekannt"));
     }
