@@ -43,8 +43,8 @@ test("card renders day, timeline and range against a mocked hass", { timeout: 12
           fillsEnd: [...card.querySelectorAll(".seg")].some((el) => parseFloat(el.style.left) + parseFloat(el.style.width) > 99.9),
           queries: window.__anwesenheit.queries.map((q) => ({
             type: q.type,
-            start: q.start_time,
-            end: q.end_time,
+            start: q.start_time || q.start,
+            end: q.end_time || q.end,
             ids: q.entity_ids,
             minimal_response: q.minimal_response,
             no_attributes: q.no_attributes,
@@ -99,8 +99,12 @@ test("card renders day, timeline and range against a mocked hass", { timeout: 12
     assert.equal(day.metrics.scroll <= 1, true);
     assert.equal(day.metrics.nextDisabled, true);
     assert.equal(shots.find((shot) => shot.name === "range_mobile_light").metrics.nextDisabled, true);
-    const query = day.metrics.queries.at(-1);
+    const query = day.metrics.queries.find((item) => item.type === "history/history_during_period");
+    const backfill = day.metrics.queries.find((item) => item.type === "anwesenheit_nachtrag/intervals");
     assert.equal(query.type, "history/history_during_period");
+    assert.equal(backfill.start, query.start);
+    assert.equal(backfill.end, query.end);
+    assert.doesNotMatch(day.text, /keine daten/);
     assert.equal(query.minimal_response, true);
     assert.equal(query.no_attributes, true);
     assert.equal(query.significant_changes_only, true);
@@ -138,7 +142,7 @@ test("card renders day, timeline and range against a mocked hass", { timeout: 12
     assert.match(range.text, /Noa/);
     assert.match(range.text, /Mira/);
     assert.match(range.text, /7\.–9\./);
-    const rangeQuery = range.metrics.queries.at(-1);
+    const rangeQuery = [...range.metrics.queries].reverse().find((item) => item.type === "history/history_during_period");
     const rangeHours = (Date.parse(rangeQuery.end) - Date.parse(rangeQuery.start)) / 3600000;
     assert.equal(rangeHours, 24 * 5);
     assert.equal(range.metrics.tracks, 9);

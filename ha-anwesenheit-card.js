@@ -16,6 +16,7 @@ export const MAX_RANGE_DAYS = 31;
 const HISTORY_LEAD_DAYS = 2;
 const HOME = "home";
 const UNSURE = new Set(["unknown", "unavailable"]);
+const BACKFILL_COMMAND = "anwesenheit_nachtrag/intervals";
 
 const Root = globalThis.HTMLElement ?? class {};
 
@@ -256,14 +257,19 @@ export function liveCoverage(states, windowStart, windowEnd) {
   return { start, end: windowEnd };
 }
 
-export function mergeGaps(segments, gapMinutes) {
+function blockedBy(prev, seg, blockers) {
+  if (seg.start < prev.end) return false;
+  return blockers.some((block) => block.start < seg.start && block.end > prev.end);
+}
+
+export function mergeGaps(segments, gapMinutes, blockers = []) {
   const gapMs = Math.max(0, Number(gapMinutes) || 0) * 60 * 1000;
   const sorted = [...segments].sort((a, b) => a.start - b.start || a.end - b.end);
   const out = [];
   for (const seg of sorted) {
     if (!(seg.end > seg.start)) continue;
     const prev = out[out.length - 1];
-    if (prev && seg.start <= prev.end + gapMs) {
+    if (prev && seg.start <= prev.end + gapMs && !blockedBy(prev, seg, blockers)) {
       if (seg.end > prev.end) {
         prev.end = seg.end;
         prev.endIsOpen = !!seg.endIsOpen;
@@ -272,7 +278,12 @@ export function mergeGaps(segments, gapMinutes) {
       }
       if (seg.start < prev.start) prev.start = seg.start;
     } else {
-      out.push({ start: seg.start, end: seg.end, endIsOpen: !!seg.endIsOpen });
+      out.push({
+        start: seg.start,
+        end: seg.end,
+        endIsOpen: !!seg.endIsOpen,
+        kind: seg.kind,
+      });
     }
   }
   return out;
@@ -326,6 +337,120 @@ export function mergeSeedAndLive(seedSegments, states, windowStart, windowEnd) {
   return mergeGaps(clipped, 0);
 }
 
+function subtractWindow(segments, window) {
+  const out = [];
+  for (const seg of segments) {
+    if (seg.end <= window.start || seg.start >= window.end) {
+      out.push(seg);
+      continue;
+    }
+    if (seg.start < window.start) out.push({ ...seg, end: window.start, endIsOpen: false });
+    if (seg.end > window.end) out.push({ ...seg, start: window.end });
+  }
+  return out;
+}
+
+function subtractWindows(segments, windows) {
+  return windows.reduce((current, window) => subtractWindow(current, window), segments);
+}
+
+/** Unknown or unavailable stretches after the first informative state. Earlier than that, seed applies. */
+function unknownStretches(states, windowStart, windowEnd) {
+  const points = collectPoints(states).filter((point) => point.t < windowEnd);
+  const firstKnown = points.findIndex((point) => !UNSURE.has(point.state));
+  if (firstKnown < 0) return [];
+  const out = [];
+  for (let i = firstKnown; i < points.length; i++) {
+    if (!UNSURE.has(points[i].state)) continue;
+    const start = Math.max(points[i].t, windowStart);
+    const next = points[i + 1];
+    const end = next ? Math.min(next.t, windowEnd) : windowEnd;
+    if (end > start) out.push({ start, end, kind: "unknown" });
+  }
+  return mergeGaps(out, 0);
+}
+
+function parseInstant(value) {
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function clipInterval(start, end, from, to) {
+  const clippedStart = Math.max(start, from);
+  const clippedEnd = Math.min(end, to);
+  if (clippedEnd <= clippedStart) return null;
+  return { start: clippedStart, end: clippedEnd };
+}
+
+function backfillFor(backfill, entity, windowStart, windowEnd) {
+  const gaps = [];
+  for (const gap of backfill?.gaps || []) {
+    const start = parseInstant(gap?.start);
+    const end = parseInstant(gap?.end);
+    const status = gap?.status === "filled" || gap?.status === "unknown" ? gap.status : "";
+    const clipped = start == null || end == null ? null : clipInterval(start, end, windowStart, windowEnd);
+    if (!status || !clipped) continue;
+    gaps.push({ ...clipped, status });
+  }
+  const filled = gaps.filter((gap) => gap.status === "filled");
+  const intervals = [];
+  for (const item of backfill?.persons?.[entity] || []) {
+    const start = parseInstant(item?.start);
+    const end = parseInstant(item?.end);
+    if (start == null || end == null) continue;
+    for (const gap of filled) {
+      const clipped = clipInterval(start, end, gap.start, gap.end);
+      if (clipped) intervals.push({ ...clipped, endIsOpen: false, kind: "home" });
+    }
+  }
+  return { gaps, intervals };
+}
+
+/**
+ * Home segments and unknown stretches for one entity.
+ * Filled gaps use the backfill intervals. Unknown gaps, and live unknown or
+ * unavailable stretches, stay unknown. Seed remains only before live history starts.
+ */
+function assemblePresence({ states, seedSegments, backfill, entity, windowStart, windowEnd, gapMinutes }) {
+  const report = backfillFor(backfill, entity, windowStart, windowEnd);
+  const gapWindows = report.gaps;
+  let home = subtractWindows(historyToSegments(states, windowStart, windowEnd), gapWindows);
+  let unknown = subtractWindows(unknownStretches(states, windowStart, windowEnd), gapWindows);
+  home = home.concat(report.intervals);
+  for (const gap of report.gaps) {
+    if (gap.status === "unknown") unknown.push({ start: gap.start, end: gap.end, kind: "unknown" });
+  }
+  unknown = mergeGaps(unknown, 0);
+  const seed = subtractWindows(
+    subtractCoverage(seedSegments, liveCoverage(states, windowStart, windowEnd)),
+    gapWindows,
+  )
+    .filter((seg) => seg.end > windowStart && seg.start < windowEnd)
+    .map((seg) => ({
+      start: seg.start,
+      end: Math.min(seg.end, windowEnd),
+      endIsOpen: false,
+      kind: "home",
+    }))
+    .filter((seg) => seg.end > seg.start);
+  home = mergeGaps(
+    [...seed, ...home].map((seg) => ({
+      start: seg.start,
+      end: seg.end,
+      endIsOpen: !!seg.endIsOpen,
+      kind: "home",
+    })),
+    gapMinutes,
+    unknown,
+  );
+  home = home.map((seg) => ({
+    ...seg,
+    unknownBefore: unknown.some((gap) => gap.end === seg.start),
+    unknownAfter: unknown.some((gap) => gap.start === seg.end),
+  }));
+  return [...home, ...unknown];
+}
+
 /**
  * Cut absolute stays onto one local day.
  * `crossesPrev` when the stay began before this midnight, or exactly at the history
@@ -347,29 +472,60 @@ export function clipToDay(segments, dayStart, dayEnd, now, historyStart) {
     }
     const start = Math.max(seg.start, dayStart);
     if (end <= start) continue;
+    const home = seg.kind !== "unknown";
     out.push({
       start,
       end,
-      crossesPrev: seg.start < dayStart || seg.start === historyStart,
-      crossesNext,
+      kind: home ? "home" : "unknown",
+      crossesPrev: home && (seg.start < dayStart || seg.start === historyStart),
+      crossesNext: home && crossesNext,
       ongoing,
+      unknownBefore: home && !!seg.unknownBefore && seg.start >= dayStart,
+      unknownAfter: home && !!seg.unknownAfter && seg.end <= dayEnd && !ongoing && !crossesNext,
     });
   }
   return out;
 }
 
+function collapseUnknownHoles(segments) {
+  const out = [];
+  for (const seg of segments) {
+    const prev = out[out.length - 1];
+    if (prev && prev.unknownAfter && seg.unknownBefore) {
+      prev.end = seg.end;
+      prev.endIsOpen = seg.endIsOpen;
+      prev.crossesNext = seg.crossesNext;
+      prev.ongoing = seg.ongoing;
+      prev.unknownAfter = seg.unknownAfter;
+      prev.interrupted = true;
+    } else {
+      out.push({ ...seg });
+    }
+  }
+  return out;
+}
+
+function unknownNote(seg, timeZone, dayEnd) {
+  const endLabel = seg.ongoing ? "jetzt" : formatClock(seg.end, timeZone, dayEnd);
+  return `keine daten ${formatClock(seg.start, timeZone, dayEnd)}–${endLabel}`;
+}
+
 /** Line under the name. A stay from yesterday is „bis …“, one that runs past midnight is „ab …“. */
 export function summaryLine(segments, timeZone, dayEnd) {
+  const notes = segments.filter((seg) => seg.kind === "unknown").map((seg) => unknownNote(seg, timeZone, dayEnd));
+  const home = collapseUnknownHoles(segments.filter((seg) => seg.kind !== "unknown"));
   if (
-    segments.length === 1 &&
-    segments[0].crossesPrev &&
-    segments[0].crossesNext
+    !notes.length &&
+    home.length === 1 &&
+    home[0].crossesPrev &&
+    home[0].crossesNext
   ) {
     return "ganztägig";
   }
-  return segments
+  const text = home
     .map((seg) => {
-      if (seg.crossesPrev && seg.crossesNext) return "ganztägig";
+      if (seg.crossesPrev && seg.crossesNext && !seg.interrupted) return "ganztägig";
+      if (seg.crossesPrev && seg.crossesNext) return "";
       if (seg.crossesPrev) {
         return `bis ${seg.ongoing ? "jetzt" : formatClock(seg.end, timeZone, dayEnd)}`;
       }
@@ -378,18 +534,24 @@ export function summaryLine(segments, timeZone, dayEnd) {
       if (seg.crossesNext) return `ab ${start}`;
       return `${start}–${formatClock(seg.end, timeZone, dayEnd)}`;
     })
-    .join(" · ");
+    .filter(Boolean);
+  return [...text, ...notes].join(" · ");
 }
 
 /** Kommen and Gehen on the day they happen. A midnight crossing adds no 00:00 or 24:00 row. */
 export function eventsFor(segments, timeZone, dayEnd) {
   const events = [];
-  for (const seg of segments) {
-    if (!seg.crossesPrev) {
+  const ordered = [...segments].sort((a, b) => a.start - b.start || a.end - b.end);
+  for (const seg of ordered) {
+    if (seg.kind === "unknown") {
+      events.push({ kind: "unknown", timeLabel: "", label: unknownNote(seg, timeZone, dayEnd) });
+      continue;
+    }
+    if (!seg.crossesPrev && !seg.unknownBefore) {
       events.push({ timeLabel: formatClock(seg.start, timeZone, dayEnd), label: "Kommen" });
     }
     if (seg.ongoing) events.push({ timeLabel: "jetzt", label: "noch da" });
-    else if (!seg.crossesNext) {
+    else if (!seg.crossesNext && !seg.unknownAfter) {
       events.push({ timeLabel: formatClock(seg.end, timeZone, dayEnd), label: "Gehen" });
     }
   }
@@ -428,6 +590,7 @@ export function normalizeConfig(config) {
     entities,
     gap,
     seed: Array.isArray(config.seed) ? config.seed : [],
+    backfill: config.backfill !== false,
   };
 }
 
@@ -436,37 +599,50 @@ export function normalizeConfig(config) {
  * Absent people are left out. In a multi-day range, days without presence stay
  * in the row so the bars line up.
  */
-export function buildPeriod({ entities, history, seed, timeZone, startDate, endDate, now, gapMinutes, names, historyStart }) {
+export function buildPeriod({ entities, history, seed, timeZone, startDate, endDate, now, gapMinutes, names, historyStart, backfill }) {
   const days = eachDate(startDate, endDate).map((date) => ({ date, ...dayBounds(date, timeZone) }));
   const windowStart = days[0].start;
   const windowEnd = days[days.length - 1].end;
   const queryStart = historyStart ?? windowStart;
   const people = [];
   for (const ent of entities) {
-    const segments = mergeGaps(
-      mergeSeedAndLive(parseSeed(seed, ent.entity), history?.[ent.entity], windowStart, windowEnd),
+    const segments = assemblePresence({
+      states: history?.[ent.entity],
+      seedSegments: parseSeed(seed, ent.entity),
+      backfill,
+      entity: ent.entity,
+      windowStart,
+      windowEnd,
       gapMinutes,
-    );
+    });
     const dayViews = days.map((day) => {
-      const clipped = clipToDay(segments, day.start, day.end, now, queryStart);
+      const clipped = clipToDay(segments, day.start, day.end, now, queryStart)
+        .sort((a, b) => a.start - b.start || a.end - b.end);
+      const home = clipped.some((seg) => seg.kind !== "unknown");
       const present = clipped.length > 0;
       return {
         ...day,
         present,
+        home,
         segments: clipped,
         events: present ? eventsFor(clipped, timeZone, day.end) : [],
         summary: present ? summaryLine(clipped, timeZone, day.end) : "",
       };
     });
-    const presentDays = dayViews.filter((day) => day.present);
-    if (!presentDays.length) continue;
+    const visible = dayViews.filter((day) => day.present);
+    if (!visible.length) continue;
+    const homeDays = dayViews.filter((day) => day.home);
     const name = ent.name || names?.[ent.entity] || ent.entity;
+    let summary;
+    if (days.length === 1) summary = visible[0].summary;
+    else if (homeDays.length) summary = rangeSummary(homeDays.length, days.length);
+    else summary = "keine daten";
     people.push({
       entity: ent.entity,
       name,
       days: dayViews,
-      presentDays: presentDays.length,
-      summary: days.length === 1 ? presentDays[0].summary : rangeSummary(presentDays.length, days.length),
+      presentDays: homeDays.length,
+      summary,
     });
   }
   return { timeZone, startDate, endDate, days, windowStart, windowEnd, people };
@@ -686,6 +862,13 @@ input[type="date"] {
   min-width: 2px;
   background: var(--primary-color);
 }
+.seg.unknown {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--secondary-text-color) 70%, transparent) 0 2px,
+    transparent 2px 6px
+  );
+}
 .now {
   position: absolute;
   top: 0;
@@ -728,6 +911,7 @@ input[type="date"] {
   padding: 3px 0;
   font-variant-numeric: tabular-nums;
 }
+.events li.gap { display: block; }
 .dayblock .events { margin-top: 4px; }
 .what { color: var(--secondary-text-color); }
 .empty { margin: 4px 0 8px; padding: 8px 16px 12px; color: var(--secondary-text-color); }
@@ -738,7 +922,8 @@ function barHtml(segments, day, now, { compact, scale, label }) {
   const pieces = segments.map((seg) => {
     const left = ((seg.start - day.start) / span) * 100;
     const width = ((seg.end - seg.start) / span) * 100;
-    return `<i class="seg" style="left:${left}%;width:${Math.max(width, 0)}%"></i>`;
+    const mark = seg.kind === "unknown" ? "seg unknown" : "seg";
+    return `<i class="${mark}" style="left:${left}%;width:${Math.max(width, 0)}%"></i>`;
   });
   if (now >= day.start && now < day.end) {
     const left = ((now - day.start) / span) * 100;
@@ -753,7 +938,9 @@ function barHtml(segments, day, now, { compact, scale, label }) {
 function eventsHtml(events) {
   if (!events.length) return "";
   const items = events
-    .map((event) => `<li><span class="when">${esc(event.timeLabel)}</span><span class="what">${esc(event.label)}</span></li>`)
+    .map((event) => event.kind === "unknown"
+      ? `<li class="gap"><span class="what">${esc(event.label)}</span></li>`
+      : `<li><span class="when">${esc(event.timeLabel)}</span><span class="what">${esc(event.label)}</span></li>`)
     .join("");
   return `<ul class="events">${items}</ul>`;
 }
@@ -814,6 +1001,7 @@ class AnwesenheitCard extends Root {
     this._clamped = false;
     this._open = new Set();
     this._history = null;
+    this._backfill = null;
     this._historyKey = "";
     this._loading = false;
     this._error = null;
@@ -847,6 +1035,7 @@ class AnwesenheitCard extends Root {
     this._config = next;
     const changed = !prev
       || prev.gap !== next.gap
+      || prev.backfill !== next.backfill
       || JSON.stringify(prev.entities) !== JSON.stringify(next.entities)
       || JSON.stringify(prev.seed) !== JSON.stringify(next.seed);
     if (changed) this._historyKey = "";
@@ -979,6 +1168,7 @@ class AnwesenheitCard extends Root {
     if (!hass || !cfg || !this._date) return;
     if (!cfg.entities.length) {
       this._history = {};
+      this._backfill = null;
       this._error = null;
       this._loading = false;
       this._render();
@@ -990,30 +1180,54 @@ class AnwesenheitCard extends Root {
     const windowStart = historyQueryStart(startDate, this._tz);
     const windowEnd = dayBounds(endDate, this._tz).end;
     const ids = cfg.entities.map((ent) => ent.entity);
-    const key = `${this._tz}|${windowStart}|${windowEnd}|${ids.join(",")}`;
+    const key = `${this._tz}|${windowStart}|${windowEnd}|${ids.join(",")}|${cfg.backfill ? 1 : 0}`;
     if (!refresh && this._history && this._historyKey === key) return;
     const requestId = ++this._req;
     const sameWindow = this._historyKey === key;
     this._loading = !sameWindow;
-    if (!sameWindow) this._history = null;
+    if (!sameWindow) {
+      this._history = null;
+      this._backfill = null;
+    }
     this._render();
     let failed = null;
     let history = {};
+    let backfill = null;
     try {
       if (typeof hass.callWS !== "function") throw new Error("callWS fehlt");
-      const result = await hass.callWS(historyQuery(ids, windowStart, windowEnd));
+      const historyPromise = hass.callWS(historyQuery(ids, windowStart, windowEnd));
+      const backfillPromise = cfg.backfill ? this._fetchBackfill(hass, windowStart, windowEnd) : Promise.resolve(null);
+      const [result, filled] = await Promise.all([historyPromise, backfillPromise]);
       history = result && typeof result === "object" && !Array.isArray(result) ? result : {};
+      backfill = filled;
     } catch (err) {
       failed = err;
       history = {};
+      backfill = null;
     }
     if (requestId !== this._req) return;
     this._history = history;
+    this._backfill = backfill;
     this._historyKey = key;
     this._error = failed;
     this._loading = false;
     this._sig = this._entitySig();
     this._render();
+  }
+
+  async _fetchBackfill(hass, start, end) {
+    try {
+      const result = await hass.callWS({
+        type: BACKFILL_COMMAND,
+        start: new Date(start).toISOString(),
+        end: new Date(end).toISOString(),
+      });
+      if (!result || typeof result !== "object" || Array.isArray(result)) return null;
+      return result;
+    } catch {
+      // Missing integration: unknown_command. Any failure of this optional call leaves the history as it is.
+      return null;
+    }
   }
 
   _names() {
@@ -1040,6 +1254,7 @@ class AnwesenheitCard extends Root {
       gapMinutes: this._config.gap,
       names: this._names(),
       historyStart: historyQueryStart(startDate, this._tz),
+      backfill: this._backfill,
     });
   }
 

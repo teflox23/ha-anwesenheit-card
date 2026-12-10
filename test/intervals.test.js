@@ -580,6 +580,153 @@ test("sample day: absent person hidden, Wi-Fi gap closed, midnight has no synthe
   );
 });
 
+function eventText(period) {
+  return period.people[0].days[0].events.map((event) => (
+    event.kind === "unknown" ? event.label : `${event.timeLabel} ${event.label}`
+  ));
+}
+
+test("a filled gap inside history keeps one stay and adds no seam events", () => {
+  const now = at("2026-12-09T18:40:00+01:00");
+  const period = buildPeriod({
+    entities: [{ entity: "person.alice", name: "Alice" }],
+    history: {
+      "person.alice": [
+        home("2026-12-09T08:00:00+01:00"),
+        home("2026-12-09T10:00:00+01:00", "unavailable"),
+        home("2026-12-09T12:00:00+01:00"),
+        home("2026-12-09T14:00:00+01:00", "not_home"),
+      ],
+    },
+    seed: [],
+    backfill: {
+      persons: {
+        "person.alice": [
+          { start: "2026-12-09T10:05:00+01:00", end: "2026-12-09T11:55:00+01:00" },
+        ],
+      },
+      gaps: [
+        { start: "2026-12-09T10:00:00+01:00", end: "2026-12-09T12:00:00+01:00", status: "filled" },
+      ],
+    },
+    timeZone: TZ,
+    startDate: DEC9,
+    endDate: DEC9,
+    now,
+    gapMinutes: 15,
+  });
+  assert.equal(period.people[0].summary, "08:00–14:00");
+  assert.deepEqual(eventText(period), ["08:00 Kommen", "14:00 Gehen"]);
+  assert.equal(period.people[0].days[0].segments.some((seg) => seg.kind === "unknown"), false);
+});
+
+test("an unknown gap is keine daten and has no Kommen or Gehen at its edges", () => {
+  const now = at("2026-12-09T18:40:00+01:00");
+  const history = {
+    "person.alice": [
+      home("2026-12-09T01:00:00+01:00"),
+      home("2026-12-09T08:00:00+01:00", "not_home"),
+    ],
+  };
+  const gap = {
+    persons: {},
+    gaps: [
+      { start: "2026-12-09T03:10:00+01:00", end: "2026-12-09T05:40:00+01:00", status: "unknown" },
+    ],
+  };
+  const period = buildPeriod({
+    entities: [{ entity: "person.alice", name: "Alice" }],
+    history,
+    seed: [],
+    backfill: gap,
+    timeZone: TZ,
+    startDate: DEC9,
+    endDate: DEC9,
+    now,
+    gapMinutes: 15,
+  });
+  assert.deepEqual(eventText(period), [
+    "01:00 Kommen",
+    "keine daten 03:10–05:40",
+    "08:00 Gehen",
+  ]);
+  assert.match(period.people[0].summary, /keine daten 03:10–05:40/);
+  assert.equal(period.people[0].days[0].segments.some((seg) => seg.kind === "unknown"), true);
+
+  const fromHistory = buildPeriod({
+    entities: [{ entity: "person.alice", name: "Alice" }],
+    history: {
+      "person.alice": [
+        home("2026-12-09T01:00:00+01:00"),
+        home("2026-12-09T03:10:00+01:00", "unknown"),
+        home("2026-12-09T05:40:00+01:00"),
+        home("2026-12-09T08:00:00+01:00", "not_home"),
+      ],
+    },
+    seed: [],
+    timeZone: TZ,
+    startDate: DEC9,
+    endDate: DEC9,
+    now,
+    gapMinutes: 15,
+  });
+  assert.deepEqual(eventText(fromHistory), [
+    "01:00 Kommen",
+    "keine daten 03:10–05:40",
+    "08:00 Gehen",
+  ]);
+});
+
+test("a seed does not fill an unknown stretch after history has started", () => {
+  const now = at("2026-12-09T18:40:00+01:00");
+  const period = buildPeriod({
+    entities: [{ entity: "person.alice", name: "Alice" }],
+    history: {
+      "person.alice": [
+        home("2026-12-09T08:00:00+01:00", "not_home"),
+        home("2026-12-09T10:00:00+01:00", "unavailable"),
+        home("2026-12-09T12:00:00+01:00", "not_home"),
+      ],
+    },
+    seed: [
+      { entity: "person.alice", start: "2026-12-09T00:00:00+01:00", end: "2026-12-09T23:00:00+01:00" },
+    ],
+    timeZone: TZ,
+    startDate: DEC9,
+    endDate: DEC9,
+    now,
+    gapMinutes: 15,
+  });
+  assert.match(period.people[0].summary, /bis 08:00/);
+  assert.match(period.people[0].summary, /keine daten 10:00–12:00/);
+  const stays = period.people[0].days[0].segments.filter((seg) => seg.kind !== "unknown");
+  const gapStart = at("2026-12-09T10:00:00+01:00");
+  const gapEnd = at("2026-12-09T12:00:00+01:00");
+  assert.equal(stays.some((seg) => seg.start < gapEnd && seg.end > gapStart), false);
+});
+
+test("without backfill a stay is unchanged", () => {
+  const now = at("2026-12-09T18:40:00+01:00");
+  const period = buildPeriod({
+    entities: [{ entity: "person.alice", name: "Alice" }],
+    history: {
+      "person.alice": [
+        home("2026-12-09T08:00:00+01:00"),
+        home("2026-12-09T10:00:00+01:00", "not_home"),
+      ],
+    },
+    seed: [],
+    timeZone: TZ,
+    startDate: DEC9,
+    endDate: DEC9,
+    now,
+    gapMinutes: 15,
+  });
+  assert.equal(period.people[0].summary, "08:00–10:00");
+  assert.deepEqual(eventText(period), ["08:00 Kommen", "10:00 Gehen"]);
+  assert.equal(period.people[0].summary.includes("keine daten"), false);
+});
+
 test("history query asks only for the visible window", () => {
   const day = dayBounds(DEC9, TZ);
   const query = historyQuery(["person.mira", "device_tracker.telefon_von_leo"], day.start, day.end);
@@ -603,6 +750,8 @@ test("config defaults and the 31-day cap", () => {
   });
   assert.equal(config.title, "Anwesenheit");
   assert.equal(config.gap, 15);
+  assert.equal(config.backfill, true);
+  assert.equal(normalizeConfig({ entities: ["person.alice"], backfill: false }).backfill, false);
   assert.deepEqual(config.entities, [
     { entity: "person.mira", name: "" },
     { entity: "device_tracker.telefon_von_leo", name: "Leo" },
