@@ -316,7 +316,7 @@ export function mergeSeedAndLive(seedSegments, states, windowStart, windowEnd) {
 
 /**
  * Cut absolute stays onto one local day.
- * → when the stay began before midnight, ← when it is still open at the next midnight.
+ * `crossesPrev` when the stay began before this midnight, `crossesNext` when it runs past the next.
  * On the current day an open stay ends at `now` (“noch da”) instead of running into the future.
  */
 export function clipToDay(segments, dayStart, dayEnd, now) {
@@ -345,6 +345,7 @@ export function clipToDay(segments, dayStart, dayEnd, now) {
   return out;
 }
 
+/** Line under the name. A stay from yesterday is „bis …“, one that runs past midnight is „ab …“. */
 export function summaryLine(segments, timeZone, dayEnd) {
   if (
     segments.length === 1 &&
@@ -356,26 +357,28 @@ export function summaryLine(segments, timeZone, dayEnd) {
   return segments
     .map((seg) => {
       if (seg.crossesPrev && seg.crossesNext) return "ganztägig";
-      const endLabel = seg.ongoing ? "jetzt" : formatClock(seg.end, timeZone, dayEnd);
-      if (seg.crossesPrev) return `→–${endLabel}`;
-      if (seg.crossesNext) return `${formatClock(seg.start, timeZone, dayEnd)}–←`;
-      return `${formatClock(seg.start, timeZone, dayEnd)}–${endLabel}`;
+      if (seg.crossesPrev) {
+        return `bis ${seg.ongoing ? "jetzt" : formatClock(seg.end, timeZone, dayEnd)}`;
+      }
+      const start = formatClock(seg.start, timeZone, dayEnd);
+      if (seg.ongoing) return `${start}–jetzt`;
+      if (seg.crossesNext) return `ab ${start}`;
+      return `${start}–${formatClock(seg.end, timeZone, dayEnd)}`;
     })
     .join(" · ");
 }
 
+/** Kommen and Gehen on the day they happen. A midnight crossing adds no 00:00 or 24:00 row. */
 export function eventsFor(segments, timeZone, dayEnd) {
   const events = [];
   for (const seg of segments) {
-    events.push(
-      seg.crossesPrev
-        ? { marker: "→", timeLabel: formatClock(seg.start, timeZone, dayEnd), label: "seit Vortag" }
-        : { marker: "", timeLabel: formatClock(seg.start, timeZone, dayEnd), label: "Ankunft" },
-    );
-    if (seg.ongoing) events.push({ marker: "", timeLabel: "jetzt", label: "noch da" });
-    else if (seg.crossesNext) {
-      events.push({ marker: "←", timeLabel: formatClock(seg.end, timeZone, dayEnd), label: "bis Folgetag" });
-    } else events.push({ marker: "", timeLabel: formatClock(seg.end, timeZone, dayEnd), label: "Abgang" });
+    if (!seg.crossesPrev) {
+      events.push({ timeLabel: formatClock(seg.start, timeZone, dayEnd), label: "Kommen" });
+    }
+    if (seg.ongoing) events.push({ timeLabel: "jetzt", label: "noch da" });
+    else if (!seg.crossesNext) {
+      events.push({ timeLabel: formatClock(seg.end, timeZone, dayEnd), label: "Gehen" });
+    }
   }
   return events;
 }
@@ -705,13 +708,12 @@ input[type="date"] {
 }
 .events li {
   display: grid;
-  grid-template-columns: 1.1rem 4.2rem minmax(0, 1fr);
+  grid-template-columns: 4.2rem minmax(0, 1fr);
   gap: 6px;
   align-items: baseline;
   padding: 3px 0;
   font-variant-numeric: tabular-nums;
 }
-.mark { color: var(--primary-color); font-weight: 600; }
 .dayblock .events { margin-top: 4px; }
 .what { color: var(--secondary-text-color); }
 .empty { margin: 4px 0 8px; padding: 8px 16px 12px; color: var(--secondary-text-color); }
@@ -737,7 +739,7 @@ function barHtml(segments, day, now, { compact, scale, label }) {
 function eventsHtml(events) {
   if (!events.length) return "";
   const items = events
-    .map((event) => `<li><span class="mark">${esc(event.marker)}</span><span class="when">${esc(event.timeLabel)}</span><span class="what">${esc(event.label)}</span></li>`)
+    .map((event) => `<li><span class="when">${esc(event.timeLabel)}</span><span class="what">${esc(event.label)}</span></li>`)
     .join("");
   return `<ul class="events">${items}</ul>`;
 }
